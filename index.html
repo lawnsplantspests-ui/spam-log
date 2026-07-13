@@ -71,6 +71,17 @@ textarea{resize:vertical;min-height:60px;}
 .tool{flex:1;background:var(--sur);border:1px solid var(--bdr);border-radius:10px;padding:11px 8px;font-size:13px;font-weight:600;color:var(--dim);cursor:pointer;text-align:center;font-family:inherit;}
 .tool:active{background:var(--sur2);}
 
+/* audio */
+.recbtns{display:flex;gap:8px;}
+.recbtn{flex:1;background:var(--sur2);border:1px solid var(--bdr);border-radius:10px;padding:12px 8px;font-size:14px;font-weight:600;color:var(--dim);cursor:pointer;font-family:inherit;}
+.recbtn.recording{background:var(--rglo);border-color:var(--red);color:var(--red);animation:pulse 1.2s infinite;}
+@keyframes pulse{50%{opacity:.55;}}
+.audioprev{display:none;align-items:center;gap:8px;margin-top:10px;background:var(--sur2);border:1px solid var(--bdr);border-radius:10px;padding:8px 10px;}
+.audioprev.show{display:flex;}
+.audioprev audio{flex:1;height:36px;min-width:0;}
+.audioprev a{color:var(--acc);text-decoration:none;font-size:13px;font-weight:600;white-space:nowrap;}
+.audioprev .rm{color:var(--red);font-size:20px;cursor:pointer;padding:2px 6px;line-height:1;}
+
 /* toast */
 #toast{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 20px);left:50%;transform:translateX(-50%);background:var(--gdim);color:#fff;padding:12px 22px;border-radius:24px;font-weight:700;font-size:15px;opacity:0;pointer-events:none;transition:opacity .25s;z-index:50;white-space:nowrap;}
 #toast.show{opacity:1;}
@@ -113,7 +124,7 @@ textarea{resize:vertical;min-height:60px;}
 
   <div class="tip" id="tip">
     <span class="x" onclick="hideTip()">&times;</span>
-    <b>How to make a call worth money:</b> if a robocall connects you to a live person, play along and get the <b>real company name</b> (ask them to email you a quote). A named U.S. company is one you can actually collect from.
+    <b>How to make a call worth money:</b> if a robocall connects you to a live person, tap your iPhone's <b>record button</b> (top-left of the call screen &mdash; it announces itself, which keeps it legal in PA), play along, and get the <b>real company name</b> (ask them to email you a quote). Then attach the recording to the log entry here.
   </div>
 
   <button class="bigbtn" id="logBtn" onclick="openForm()">&#128222; Log a Call</button>
@@ -136,6 +147,17 @@ textarea{resize:vertical;min-height:60px;}
     <input type="text" id="fCo" placeholder="the REAL company &mdash; this is the money field" autocomplete="off">
     <label>Notes (optional)</label>
     <textarea id="fNotes" placeholder="what they said, caller ID name, etc."></textarea>
+    <label>Recording (optional)</label>
+    <div class="recbtns">
+      <button type="button" class="recbtn" id="voiceBtn" onclick="toggleVoiceNote()">&#127908; Record voice note</button>
+      <button type="button" class="recbtn" onclick="document.getElementById('fFile').click()">&#128206; Attach call recording</button>
+    </div>
+    <input type="file" id="fFile" accept="audio/*" style="display:none">
+    <div class="audioprev" id="audioPrev">
+      <audio controls id="audioEl"></audio>
+      <a id="audioDl" download>Save file</a>
+      <span class="rm" onclick="clearAudio()" title="Remove recording">&times;</span>
+    </div>
     <div class="formbtns">
       <button class="btn cancel" onclick="closeForm()">Cancel</button>
       <button class="btn danger" id="delBtn" style="display:none" onclick="delEntry()">Delete</button>
@@ -168,6 +190,76 @@ function normNum(n){return (n||'').replace(/[^0-9]/g,'').replace(/^1(?=\d{10}$)/
 function fmtNum(n){var d=normNum(n);if(d.length===10)return d.slice(0,3)+'-'+d.slice(3,6)+'-'+d.slice(6);return n||'Unknown number';}
 function localISO(d){var p=function(x){return (x<10?'0':'')+x;};return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes());}
 
+/* ---- audio storage (IndexedDB — localStorage is too small for audio) ---- */
+var _db=null;
+function idb(){return new Promise(function(res,rej){
+  if(_db)return res(_db);
+  var r=indexedDB.open('spamlog',1);
+  r.onupgradeneeded=function(){r.result.createObjectStore('audio',{keyPath:'id'});};
+  r.onsuccess=function(){_db=r.result;res(_db);};
+  r.onerror=function(){rej(r.error);};
+});}
+function audioPut(rec){return idb().then(function(d){return new Promise(function(res,rej){
+  var tx=d.transaction('audio','readwrite');tx.objectStore('audio').put(rec);
+  tx.oncomplete=res;tx.onerror=function(){rej(tx.error);};
+});});}
+function audioGet(id){return idb().then(function(d){return new Promise(function(res){
+  var q=d.transaction('audio').objectStore('audio').get(id);
+  q.onsuccess=function(){res(q.result||null);};q.onerror=function(){res(null);};
+});}).catch(function(){return null;});}
+function audioDel(id){if(!id)return;idb().then(function(d){d.transaction('audio','readwrite').objectStore('audio').delete(id);}).catch(function(){});}
+
+var pendingAudio=null; /* {id,name,blob} or null */
+function guessExt(t){t=t||'';if(t.indexOf('mp4')>=0)return '.m4a';if(t.indexOf('webm')>=0)return '.webm';if(t.indexOf('mpeg')>=0||t.indexOf('mp3')>=0)return '.mp3';if(t.indexOf('wav')>=0)return '.wav';return '.m4a';}
+function setPendingAudio(blob,name){
+  pendingAudio={id:(pendingAudio?pendingAudio.id:uid()),blob:blob,name:name||('recording'+guessExt(blob.type))};
+  showAudioPrev(blob,pendingAudio.name);
+}
+function showAudioPrev(blob,name){
+  var url=URL.createObjectURL(blob);
+  document.getElementById('audioEl').src=url;
+  var dl=document.getElementById('audioDl');
+  dl.href=url;dl.download=(name&&name.indexOf('.')>0)?name:(name||'recording')+guessExt(blob.type);
+  document.getElementById('audioPrev').classList.add('show');
+}
+function clearAudio(){
+  if(mediaRec&&mediaRec.state==='recording'){try{mediaRec.stop();}catch(e){}}
+  pendingAudio=null;
+  document.getElementById('audioEl').removeAttribute('src');
+  document.getElementById('audioPrev').classList.remove('show');
+}
+document.getElementById('fFile').addEventListener('change',function(){
+  var f=this.files[0];if(!f)return;
+  setPendingAudio(f,f.name);this.value='';
+  toast('Recording attached');
+});
+
+/* voice note via microphone */
+var mediaRec=null,recChunks=[];
+function toggleVoiceNote(){
+  var btn=document.getElementById('voiceBtn');
+  if(mediaRec&&mediaRec.state==='recording'){mediaRec.stop();return;}
+  if(!navigator.mediaDevices||!window.MediaRecorder){toast('Mic not supported here');return;}
+  navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){
+    recChunks=[];
+    var mime=MediaRecorder.isTypeSupported('audio/mp4')?'audio/mp4':(MediaRecorder.isTypeSupported('audio/webm')?'audio/webm':'');
+    mediaRec=mime?new MediaRecorder(stream,{mimeType:mime}):new MediaRecorder(stream);
+    mediaRec.ondataavailable=function(e){if(e.data&&e.data.size)recChunks.push(e.data);};
+    mediaRec.onstop=function(){
+      stream.getTracks().forEach(function(t){t.stop();});
+      btn.classList.remove('recording');btn.innerHTML='&#127908; Record voice note';
+      if(recChunks.length){
+        var b=new Blob(recChunks,{type:mediaRec.mimeType||'audio/mp4'});
+        setPendingAudio(b,'voice-note'+guessExt(b.type));
+        toast('Voice note saved');
+      }
+      mediaRec=null;
+    };
+    mediaRec.start();
+    btn.classList.add('recording');btn.innerHTML='&#9209; Stop recording';
+  }).catch(function(){toast('Mic permission needed');});
+}
+
 /* ---- form ---- */
 var typeSel='robocall';
 document.getElementById('fType').addEventListener('click',function(e){
@@ -186,6 +278,12 @@ function openForm(entry){
   document.getElementById('fCo').value=entry?entry.co:'';
   document.getElementById('fNotes').value=entry?entry.notes:'';
   setType(entry?entry.type:'robocall');
+  clearAudio();
+  if(entry&&entry.audio){
+    audioGet(entry.audio).then(function(rec){
+      if(rec&&rec.blob){pendingAudio={id:rec.id,blob:rec.blob,name:rec.name};showAudioPrev(rec.blob,rec.name);}
+    });
+  }
   document.getElementById('delBtn').style.display=entry?'block':'none';
   document.getElementById('form').classList.add('open');
   document.getElementById('logBtn').style.display='none';
@@ -197,6 +295,7 @@ function closeForm(){
   editId=null;
 }
 function saveEntry(){
+  if(mediaRec&&mediaRec.state==='recording'){toast('Stop the voice note first');return;}
   var when=document.getElementById('fWhen').value;
   var e={
     id:editId||uid(),
@@ -205,8 +304,17 @@ function saveEntry(){
     ts:when?new Date(when).getTime():Date.now(),
     sell:document.getElementById('fSell').value.trim(),
     co:document.getElementById('fCo').value.trim(),
-    notes:document.getElementById('fNotes').value.trim()
+    notes:document.getElementById('fNotes').value.trim(),
+    audio:pendingAudio?pendingAudio.id:null,
+    audioName:pendingAudio?pendingAudio.name:''
   };
+  var oldAudio=null;
+  if(editId){for(var j=0;j<calls.length;j++)if(calls[j].id===editId){oldAudio=calls[j].audio;break;}}
+  if(pendingAudio&&pendingAudio.blob){
+    audioPut({id:pendingAudio.id,blob:pendingAudio.blob,name:pendingAudio.name})
+      .catch(function(){toast('Recording too big to store');});
+  }
+  if(oldAudio&&(!pendingAudio||pendingAudio.id!==oldAudio))audioDel(oldAudio);
   if(editId){
     for(var i=0;i<calls.length;i++)if(calls[i].id===editId){calls[i]=e;break;}
     toast('Updated');
@@ -219,6 +327,7 @@ function saveEntry(){
 function delEntry(){
   if(!editId)return;
   if(!confirm('Delete this entry?'))return;
+  for(var i=0;i<calls.length;i++)if(calls[i].id===editId&&calls[i].audio)audioDel(calls[i].audio);
   calls=calls.filter(function(c){return c.id!==editId;});
   save();closeForm();render();toast('Deleted');
 }
@@ -276,6 +385,7 @@ function render(){
     html+='<div class="badges"><span class="badge '+TYPE_CLASS[c.type]+'">'+TYPE_LABEL[c.type]+'</span>';
     if(isRobo)html+='<span class="badge claim">TCPA $500&ndash;$1,500</span>';
     if(isRepeat)html+='<span class="badge repeat">Repeat caller &mdash; DNC claim</span>';
+    if(c.audio)html+='<span class="badge vm">&#127908; Recorded</span>';
     html+='</div></div>';
   }
   if(!sorted.length){
@@ -302,11 +412,11 @@ function dl(name,mime,content){
 }
 function exportCSV(){
   if(!calls.length){toast('Nothing to export yet');return;}
-  var rows=[['Date','Time','Phone Number','Type','Selling','Company','Notes']];
+  var rows=[['Date','Time','Phone Number','Type','Selling','Company','Notes','Recording']];
   var sorted=calls.slice().sort(function(a,b){return a.ts-b.ts;});
   for(var i=0;i<sorted.length;i++){
     var c=sorted[i],d=new Date(c.ts);
-    rows.push([d.toLocaleDateString(),d.toLocaleTimeString(),fmtNum(c.num),TYPE_LABEL[c.type],c.sell,c.co,c.notes]);
+    rows.push([d.toLocaleDateString(),d.toLocaleTimeString(),fmtNum(c.num),TYPE_LABEL[c.type],c.sell,c.co,c.notes,c.audio?(c.audioName||'yes'):'']);
   }
   var csv=rows.map(function(r){return r.map(function(f){return '"'+String(f||'').replace(/"/g,'""')+'"';}).join(',');}).join('\r\n');
   dl('spam-call-log.csv','text/csv',csv);
